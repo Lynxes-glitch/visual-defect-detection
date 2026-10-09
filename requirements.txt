@@ -1,0 +1,7 @@
+# Base: everything the fixture tests and the synthetic demo need.
+numpy>=1.24
+pillow>=10.0
+pytest>=7.0
+
+# Optional — the real extractor + ONNX parity check:
+#   pip install torch torchvision onnxruntime
