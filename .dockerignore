@@ -1,0 +1,12 @@
+*
+!Dockerfile
+!requirements.txt
+!conftest.py
+!src/
+!src/**
+!scripts/
+!scripts/**
+!tests/
+!tests/**
+**/__pycache__/
+**/*.py[cod]
