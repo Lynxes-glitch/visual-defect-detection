@@ -1,0 +1,20 @@
+flowchart TB
+    train["Defect-free training images"] --> preprocess["Decode RGB and resize to 256 × 256"]
+    test["New images or held-out test set"] --> preprocess
+    preprocess --> features["Frozen ResNet-18 · layers 1–3<br/>8 × 8 grid · 448 features per cell"]
+    features -->|Fit| fit["Fit 64 per-position Gaussians"]
+    fit --> model[("PaDiM model (.npz)<br/>Means and inverse covariances")]
+    features -->|Score or evaluate| score["Mahalanobis distance and smoothing<br/>8 × 8 anomaly map"]
+    model --> score
+    features -.-> export["ONNX extractor export<br/>PyTorch feature parity check"]
+    score --> report["Image score and peak cell<br/>AUROC on labeled test data"]
+    score --> png["Heatmap overlay (PNG)"]
+
+    classDef input fill:#e6edf7,stroke:#475d7a,color:#172f4b;
+    classDef compute fill:#e5f3ff,stroke:#326890,color:#103552;
+    classDef artifact fill:#fff2d5,stroke:#927043,color:#4e3416;
+    classDef result fill:#e4f5ea,stroke:#3a7653,color:#153d28;
+    class train,test input;
+    class preprocess,features,fit,score compute;
+    class model,export artifact;
+    class report,png result;

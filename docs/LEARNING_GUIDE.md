@@ -1,33 +1,62 @@
-# PaDiM Learning Guide — everything this project does, explained
+# Visual Defect Detection Learning Guide
 
-This is the "understand it well enough to explain it" document. Read it
-top to bottom once, then dip back in while reading the code. Every term
-has a linked reference in [REFERENCES.md](REFERENCES.md) — the two docs
-are designed to be read side by side.
+Start with the [learner guide](../learner.md) for an ordered explanation of the full project. Use these notes to study the equations and source code in more depth. The [execution manual](../Manual.md) provides copyable commands, the [observation report](../observation.md) records the real run, and the [reference list](REFERENCES.md) provides further reading.
 
-Companion docs: [../README.md](../README.md) (run commands) and
-[REFERENCES.md](REFERENCES.md) (linked glossary of every term, function,
-paper and dataset).
+## Reading order
 
----
+1. [Stack, requirements, and skills](#stack-requirements-and-skills)
+   - Python, NumPy, Pillow, PyTorch, torchvision, ONNX, ONNX Runtime, pytest, Docker, and the file formats.
+2. [The 60-second explanation](#0-the-60-second-explanation)
+3. [Problem and dataset splits](#1-the-problem-this-project-solves)
+   - One-class anomaly detection, normal-only fitting, test labels, and localization masks.
+4. [System architecture and data flow](#2-the-pipeline-end-to-end)
+   - Image preparation, the fitter, the scorer, JSON output, and artifacts.
+5. [CNN features and ResNet-18](#3-part-1--from-image-to-feature-grid)
+   - [Convolution and feature maps](#31-what-a-convolutional-network-computes), [transfer learning and freezing](#32-why-frozen-pretrained-weights-transfer-learning), [layer selection](#33-which-resnet-layers-the-project-uses), [pooling and concatenation](#34-fusing-the-three-layers-into-one-grid), [ResNet and patch statistics](#35-the-two-extractors).
+6. [PaDiM statistics and model storage](#4-part-2--the-statistics-the-heart-of-padim)
+   - [Gaussians](#41-one-gaussian-per-position), [fitting and covariance](#42-how-theyre-actually-computed-padimfit), [Mahalanobis distance](#43-mahalanobis-distance--the-scoring-formula), [regularization](#44-regularizing-the-covariance), [matrix inversion](#45-batched-inversion), [feature selection](#46-random-dimensionality-reduction-n_dims128), [NPZ](#47-what-the-model-file-stores).
+7. [Scoring, heatmaps, and evaluation](#5-part-3--scoring-and-evaluating)
+   - [Map smoothing and the image score](#51-score-map-smoothing-image-score), [overlays](#52-heatmap-overlay), [AUROC and thresholds](#53-auroc--the-one-metric-from-scratch), [what the checks establish](#54-what-each-check-establishes).
+8. [ONNX export and numerical parity](#6-part-4--onnx-export-and-the-parity-check)
+9. [Run and validate the system](#7-the-runbook-commands--what-you-should-see)
+   - [Automated tests](#71-tests), [synthetic demo](#72-synthetic-demo-no-torch-no-downloads), [real-data evaluation](#73-the-real-workflow-once-mvtec-bottle-is-downloaded), [Docker](#74-docker-image-and-container), [additional experiments](#75-whats-still-yours-to-do).
+10. [Repository files and entry points](#8-file-by-file-walkthrough)
+11. [Troubleshooting and common failure modes](#9-failure-modes-read-before-debugging)
+12. [Glossary](#10-glossary-one-line-each-links-in-referencesmd)
+13. [Practice exercises](#11-exercises-in-rough-learning-order)
+14. [Explain the project to someone else](#12-explain-the-project-to-someone-else)
 
-## 0. The 60-second explanation (memorize this)
+## Stack, requirements, and skills
 
-> "Industrial quality control often has no examples of defects — defects
-> are rare and varied, but defect-free images are plentiful. So instead
-> of training a classifier, we do the opposite: we build a statistical
-> model of *normality* and flag anything that doesn't fit. A frozen,
-> pretrained ResNet-18 converts each image into a grid of patch feature
-> vectors. For every grid position we fit a Gaussian (mean + covariance)
-> over the features seen there across defect-free training images. A new
-> image is scored patch by patch with the Mahalanobis distance — how many
-> standard deviations each patch is from what's normal at that spot. The
-> worst patch is the image score (defective or not); the per-patch
-> distances form a heatmap showing where the defect is. No training, no
-> gradients — one pass of statistics."
+| Tool or format | What it does here | Where to study it |
+|---|---|---|
+| Python and standard library | `argparse` defines the CLI, `pathlib` handles files, and `json` prints machine-readable results. | [CLI entry points](../src/cli.py) |
+| Pillow | Loads RGB photos, resizes them, and saves the blended PNG overlays. | [Image loader](../src/dataset.py) |
+| NumPy | Holds grids of features, fits Gaussian statistics, computes distances and AUROC, and stores arrays in `.npz`. It also powers the synthetic extractor. | [PaDiM implementation](../src/padim.py) |
+| PyTorch and torchvision | Run tensor operations and supply the pretrained ImageNet ResNet-18. | [Feature extractors](../src/extractors.py) |
+| ONNX and ONNX Runtime | Serialize the neural feature graph and independently run it for a numerical comparison with PyTorch. | [Exporter and parity check](../src/onnx_export.py) |
+| pytest | Checks the model, CLI, artifact export, and agreement across runtimes. | [Tests](../tests) |
+| Docker | Packages the Linux CPU environment, dependencies, and pretrained weights. Bind mounts carry data and outputs between the repository and the container. | [Dockerfile](../Dockerfile) · [Docker runbook](../Manual.md#run-with-docker) |
+| JSON, PNG, NPZ, and ONNX | Store command results, visual overlays, fitted PaDiM statistics, and the portable feature graph, respectively. | [Run artifacts](../observation.md#run-artifacts) |
 
-That is PaDiM (Defard et al., ICPR 2021). Everything below is the same
-story in slow motion.
+The base environment uses Python, NumPy, Pillow, and pytest. The real-data
+configuration adds PyTorch, torchvision, ONNX, and ONNX Runtime. A local run
+uses a virtual environment. A Docker run uses Docker Engine or Docker Desktop
+and host folders for photos and outputs. CPU inference is sufficient for this project.
+[Setup commands](../Manual.md#1-set-up-python) · [Verified environment](../observation.md#run-configuration)
+
+Practice these skills as you work through the guide.
+
+- **Python and CLI work**. Read a JSON result, locate its code path, and explain how an input path reaches the image loader.
+- **Computer vision**. Trace RGB pixels through normalization, feature maps, pooling, and a spatial heatmap.
+- **Statistics and evaluation**. Explain mean, covariance, regularization, distance, held-out data, and why AUROC measures ranking.
+- **Testing and reproducibility**. Run the synthetic tests, reproduce the real-data experiment in Docker, and trace a result back to its source row and saved output.
+
+## 0. The 60-second explanation
+
+> We learn the appearance of defect-free parts by fitting a statistical model to their photos. A pretrained ResNet-18 turns each image into an 8 × 8 grid of features. Its weights stay fixed. At each grid position, PaDiM fits a Gaussian from the normal examples. For a new photo, we measure how unusual each patch is with Mahalanobis distance, smooth the map, and take its highest value as the image score. The heatmap shows the most unusual area. On the held-out MVTec bottle set, the image scores separated all 63 defective photos from all 20 good photos. A production accept/reject threshold would need its own validation.
+
+The original PaDiM method combines pretrained CNN features with per-position Gaussians. This repository uses a coarse grid to fit and score on a CPU with manageable covariance storage. [PaDiM paper](https://arxiv.org/abs/2011.08785) · [Measured bottle results](../observation.md#results)
 
 ## 1. The problem this project solves
 
@@ -44,17 +73,24 @@ a model of "normal" from negatives only; at test time, measure how badly
 a new sample fits. High fit → normal; poor fit → anomaly. Two outputs
 matter:
 
-1. **Image-level score** (one number per image): *is this item
-   defective?* — the primary deliverable.
-2. **Localization map** (per-patch scores): *where on the item?* — the
-   supporting evidence a human inspector can check.
+1. **Image-level score**. A numeric measure of how unusual the item looks. A calibrated threshold can turn that score into a decision.
+2. **Localization map**. A grid of patch scores a human inspector can use to find the suspicious region.
 
 **Why this works at all.** A defect is, almost by definition, a local
 violation of normal appearance — a patch of the image that looks unlike
 any patch ever seen at that position. So model normality *locally*, per
 patch position, and defects become statistical outliers.
 
+For this project, `train/good` supplies only defect-free fitting examples.
+The `test/good` folder and the defect folders supply held-out examples and
+their image-level labels. `ground_truth` provides masks for checking where
+defects are in the test images. Keeping the three roles separate protects
+the evaluation from leakage. An in-service threshold would be chosen from
+a separate validation set with representative capture conditions.
+
 ## 2. The pipeline, end to end
+
+![Project architecture showing the fit and score paths, shared image preparation and extraction, model file, and output artifacts.](assets/architecture.png)
 
 ```
 fit (defect-free images only)              score (new images)
@@ -65,7 +101,7 @@ fit (defect-free images only)              score (new images)
  frozen ResNet-18, layers 1-3,          same frozen extractor,
  fused to an 8x8 grid x 448 dims        8x8 grid x 448 dims
           v                                     v
- random dimensionality reduction        same dims (stored in model)
+ optional feature selection             same dims (stored in model)
  (subset stored in the model)                     |
           v                                     v
  per-patch Gaussian:                    Mahalanobis distance per patch
@@ -81,14 +117,15 @@ fit (defect-free images only)              score (new images)
                               patch (one number)    (where the defect is)
 ```
 
-Two things to internalize:
+Pillow decodes a photo to RGB and resizes it. NumPy represents it as
+`(height, width, channels)` with values in `[0, 1]`. PyTorch batches the
+images, reorders to `(batch, channels, height, width)`, and normalizes each
+channel using its ImageNet mean and standard deviation. After extraction,
+PaDiM receives `(batch, 8, 8, 448)` arrays with channels last.
 
-- **The network never trains.** It was trained once, by someone else, on
-  ImageNet, years ago. We only *run it forward* to get features. All our
-  "learning" is fitting statistics — means and covariances.
-- **The same extractor runs in both phases.** Fit and score must extract
-  features the same way (same image size!), otherwise the statistics
-  don't line up. This is the #1 cause of confusing bugs.
+Use the same image size and extractor for fitting and scoring. Both
+run a forward pass through the frozen network. Only the patch statistics
+are learned from the bottle training images.
 
 ## 3. Part 1 — from image to feature grid
 
@@ -113,17 +150,16 @@ Key shape rules for ResNet-style nets with a 256x256 RGB input:
 | layer3 (stride 2) | 256 x 16 x 16 | more channels, less space |
 | layer4 | 512 x 8 x 8 | *not used* (see below) |
 
-Each cell of the deeper maps "sees" a patch of the original image — its
-**receptive field** grows with depth. So a cell at layer2 is a summary of
-a ~50-pixel patch; that's exactly the granularity defects live at.
+Each activation can depend on a region of the input called its
+**receptive field**. Deeper layers see larger regions. An overlay cell
+represents a location on the pooled grid, while its features can depend
+on pixels outside that cell's display box.
 
 ### 3.2 Why frozen pretrained weights (transfer learning)
 
-Training a CNN from scratch needs millions of labeled images and GPU
-days. **Transfer learning** says: features learned on ImageNet (1.2M
-photos, 1000 everyday classes) — edges, textures, materials, part shapes
-— transfer to almost any vision task. We take ResNet-18 with its ImageNet
-weights and *freeze* it:
+**Transfer learning** reuses features learned on one dataset for a new
+task. ImageNet weights provide features for textures, edges, and object
+parts. This project keeps those weights fixed during the bottle fit.
 
 - `net.eval()` — switches batch-norm layers to use fixed running
   statistics instead of batch statistics (important: with `fit`'s small
@@ -133,32 +169,30 @@ weights and *freeze* it:
   autograd graph. Faster, less memory, and it makes "no training happens
   here" structural, not just customary.
 
-### 3.3 Why layers 1-3 and not all four
+### 3.3 Which ResNet layers the project uses
 
-The PaDiM paper's recipe. Layer 1 keeps fine texture (great for
-surface defects); layers 2-3 add context and part structure. Layer 4 is
-too abstract — it's tuned to answer "which of 1000 classes is this?" and
-would wash out local defect detail. Channels: 64 + 128 + 256 = **448
-features per patch**.
+Layer 1 provides fine texture features. Layers 2 and 3 add features with
+more context and broader receptive fields. The combined channel counts are
+64 + 128 + 256 = **448 features per patch**. The extractor stops after
+layer 3, before the final classification stages.
 
 ### 3.4 Fusing the three layers into one grid
 
-The three outputs have different spatial sizes (64x64, 32x32, 16x16).
-To combine them we must make the sizes match. The paper upsamples the
-smaller ones to the largest; this project does the cheaper opposite —
-**adaptive average pooling** squeezes each map to a fixed 8x8 grid
-(the pooling window size is computed automatically, hence "adaptive").
-Then concatenation along the channel axis gives `8 x 8 x 448`.
+The three outputs have different spatial sizes (64 × 64, 32 × 32, 16 × 16).
+This implementation uses **adaptive average pooling** to resize each map
+to 8 × 8. Concatenating the channels produces `8 × 8 × 448`. The smaller
+grid reduces memory use and gives a coarser map than the denser PaDiM
+paper implementation. [PaDiM paper](https://arxiv.org/abs/2011.08785)
 
 So one image becomes **64 patches, each described by 448 numbers**.
 Think of it as a spreadsheet: 64 rows (patch positions), 448 columns
 (feature dims).
 
-Why an 8x8 grid? Memory. PaDiM stores one covariance matrix *per
-position*: 448 x 448 floats ≈ 0.8 MB each (see the math in §4.6). At 8x8
-= 64 positions that's ~50 MB per matrix type — ordinary. At a 32x32 grid
-it would be ~1.6 GB; at the paper's 56x56 it would be ~5 GB. The paper's
-own remedy for this is random dimensionality reduction (§4.6).
+At full dimension, one 448 × 448 matrix of float64 values takes about
+1.53 MiB. Across 64 positions, one such array takes about 98 MiB. The
+full model stores this inverse-covariance array plus the means and metadata.
+Fitting needs additional memory for accumulation and inversion. §4.6
+shows how feature selection changes this cost.
 
 ### 3.5 The two extractors
 
@@ -186,10 +220,10 @@ images, that position sees N feature vectors of 448 dims. PaDiM models
 them as a **multivariate Gaussian** with:
 
 - **mean** μ — the average normal appearance of that patch. (448 numbers)
-- **covariance** Σ — a 448x448 matrix recording, per pair of feature
-  dims, how they vary *together*. Diagonal = variance of each feature
-  (its wobble); off-diagonal = correlations (if one dim is high when
-  another is high, that's a positive entry).
+- **covariance** Σ records how pairs of features vary together. It is a
+  448 × 448 matrix. The diagonal entries are variances and the off-diagonal
+  entries are covariances. Positive covariance means two features tend to
+  move in the same direction around their means.
 
 Why a Gaussian? It's the simplest distribution that captures both
 "typical value" and "spread + correlation", and it makes the scoring
@@ -212,11 +246,11 @@ For each position we need the mean and the covariance of N vectors:
   (outer-product form), so we can accumulate `sum(x x^T)` in the same
   single pass, without storing all N feature vectors.
 
-In code, both accumulations are one `np.einsum` over a chunk of images
-(`"nhwc,nhwd->hwcd"` = for every position, sum the outer products of the
-feature vectors). Memory: the accumulator is (8, 8, 448, 448) float64 ≈
-103 MB. The measured model file `models/synthetic.npz` is 98 MB —
-that's mean + precision at full 448 dims, exactly as predicted.
+The code adds feature vectors with `sum(axis=0)`. It uses `np.einsum`
+with `"nhwc,nhwd->hwcd"` to sum their outer products at each position.
+Feature extraction runs in batches. The CLI currently loads the resized
+training images into memory before fitting. The measured bottle NPZ is
+98.22 MiB and stores the means and precision matrices.
 
 ### 4.3 Mahalanobis distance — the scoring formula
 
@@ -229,24 +263,16 @@ for correlations?**" That's the Mahalanobis distance:
 d(x) = sqrt( (x - μ)^T  Σ⁻¹  (x - μ) )
 ```
 
-Intuition: Σ⁻¹ (the **precision matrix**) "whitens" the space — it
-stretches/squashes and rotates coordinates so that, in the whitened
-space, the Gaussian is a unit ball. d(x) is then just "how far outside
-the unit ball is this patch", i.e., a standardized distance. A deviation
-of 3 in a direction the data never varies in is screamingly anomalous; a
-deviation of 3 along a naturally noisy dimension is nothing. Euclidean
-distance can't tell those apart; Mahalanobis can.
+For one feature, this reduces to absolute distance from the mean divided
+by the standard deviation. For example, a value of `0.70` is two standard
+deviations from a mean of `0.50` with a standard deviation of `0.10`.
+With multiple features, Σ⁻¹, the **precision matrix**, also accounts for
+how features move together. If two features normally rise together, a
+patch where one rises and the other falls can score highly even when each
+individual value looks plausible. The fit inverts the covariance once and
+stores the precision matrix because every score uses it.
 
-Worked 2-D example: suppose feature dims are height-corr and width-corr,
-and normal patches always have them moving together (strong positive
-covariance). A patch with height high and width low lies *against* the
-correlation direction — Mahalanobis flags it hard, Euclidean might not,
-because each coordinate alone looks individually plausible.
-
-We store the precision matrix (not the covariance) because scoring uses
-Σ⁻¹ in every call; invert once at fit time.
-
-### 4.4 The jitter (regularization) — why `cov += 0.01 * I`
+### 4.4 Regularizing the covariance
 
 Two reasons, one statistical and one blunt:
 
@@ -280,14 +306,11 @@ file). Why:
   accumulators on an 8x8 grid; d=128 → ~8 MB. On the paper's 56x56 grid,
   448 dims would need multiple GB — the reduction is what makes PaDiM
   fit in ordinary RAM.
-- Statistical noise: random projection preserves distances reasonably
-  (a cousin of the Johnson-Lindenstrauss lemma), and dropping noisy dims
-  can even help when training sets are small.
+- Score behavior can change when you keep different features. Compare
+  AUROC, fit time, and file size using the same test split, as in the
+  [dimensionality reduction exercise](../README.md#exercises).
 
-The paper found accuracy barely moves between 100-448 dims. Exercise 2
-in the README has you measure it yourself.
-
-### 4.7 What gets saved, and why it's safe
+### 4.7 What the model file stores
 
 `PaDiM.save` writes a `.npz` file containing **plain arrays only**:
 mean, precision, chosen dim indices, grid size, jitter/smoothing
@@ -304,45 +327,34 @@ hand it object-dtype arrays; we never do.)
 
 ### 5.1 Score map, smoothing, image score
 
-Scoring (`PaDiM.score_features`) evaluates the Mahalanobis distance at
-all 64 positions with two einsums — `d = sqrt(diff · P · diff)` vectorized
-over positions and images. Result: an 8x8 **score map** in units of
-standard deviations.
+`PaDiM.score_features` computes the Mahalanobis distance at all 64
+positions with two NumPy `einsum` calls. Gaussian smoothing with
+`smooth_sigma=1.0` spreads each raw distance to nearby cells, which
+reduces isolated spikes and can broaden a small defect. The implementation
+uses two one-dimensional passes, one for each grid axis.
 
-Two refinements:
-
-- **Gaussian blur** (`smooth_sigma=1.0`): single noisy positions create
-  false hotspots; neighboring positions of a true defect are usually
-  warm too, so blurring firms up true defects and softens speckle. The
-  paper blurs with sigma=4 on a 56x56 map; ours is scaled to the 8x8
-  grid (4 × 8/56 ≈ 0.57 → we use 1.0). Implemented with a separable
-  numpy kernel — two 1-D passes equal one 2-D Gaussian because the
-  kernel factors.
-- **Image score = worst patch** (`max` over the smoothed map). One
-  clearly-bad patch is enough to reject an item — this is the number the
-  AUROC is computed on. Known variant: **top-k mean** (average the k
-  hottest patches) when one noisy patch dominates; that's README
-  exercise 1.
+The highest value on the smoothed map is the **image score**, and its
+position is the **peak cell**. This score is the value used to rank photos
+for AUROC. A top-k mean is an experiment for reducing sensitivity to a
+single high-scoring cell. [Project exercises](../README.md#exercises)
 
 ### 5.2 Heatmap overlay
 
-`heatmap_overlay` min-max-normalizes the score map, bilinearly upsamples
-it to image size, colors it with a jet colormap (blue = normal, red =
-anomalous) and alpha-blends it over the photo. This is *evidence for
-humans*, not a metric — the honest localization number needs the
-official MVTec evaluation code (see §7.4).
+`heatmap_overlay` rescales each photo's score map to `[0, 1]`, upsamples
+it to image size with bilinear interpolation, and blends a color map over
+the photo. Cooler and warmer colors indicate lower and higher scores
+within that photo. Compare numeric image scores across photos. Inspect the
+binary masks separately when evaluating localization. [Observation screenshots](../observation.md#localization-screenshots)
 
 ### 5.3 AUROC — the one metric, from scratch
 
-**Accuracy needs a threshold; AUROC doesn't.** We don't know yet what
-score counts as "defective" (that's a business decision per line), so we
-measure quality across *all* thresholds at once:
+The ROC curve plots the true-positive rate against the false-positive
+rate as the score threshold changes. **AUROC** is the area under that
+curve. It also equals the probability that a randomly chosen defective
+photo outranks a randomly chosen good photo, with ties counting as half.
 
-> AUROC = probability that a randomly chosen defective image scores
-> higher than a randomly chosen normal image.
-
-- 1.0 = perfect separation; 0.5 = coin flip; < 0.5 = worse than flipping
-  (your score is inverted).
+- AUROC 1.0 means perfect ranking on the evaluated sample. AUROC 0.5
+  corresponds to a chance-level ranking.
 - Computed as a rank statistic (Mann-Whitney U): rank all scores, and
   `AUC = (sum of positive ranks − n_pos(n_pos+1)/2) / (n_pos·n_neg)`.
   Ties share the average rank. Our `auroc()` in `src/padim.py` is ~15
@@ -354,59 +366,57 @@ measure quality across *all* thresholds at once:
   2,3 → (5 − 3)/4 = 0.5 — chance, because each positive beats exactly
   one negative.
 
-**Always quote test counts next to AUROC.** AUROC on 8 images is a
-Coin flip with confidence intervals; AUROC on 83 (MVTec bottle) means
-something. `evaluate` prints the counts in the same JSON line for
-exactly that reason.
+Report AUROC with the category and test counts. Precision, recall, and
+false alarms at an operating point depend on a chosen threshold. Choose
+that threshold using separate validation images and the cost of missed
+defects and unnecessary rejects.
 
-### 5.4 The metric hierarchy (memorize this!)
+### 5.4 What each check establishes
 
-1. Fixture/synthetic AUROC — proves the **code** works. Says **nothing**
-   about real defects.
-2. MVTec image-level AUROC with test counts — the first honest number.
-   Quote this one.
-3. Official pixel-level evaluation (the mydrive.ch tarball) — turns
-   heatmaps into a measured localization metric. Until you run it,
-   heatmaps are qualitative.
+| Check | What you can say |
+|---|---|
+| Synthetic fixtures | The fitting and scoring mechanics work on controlled inputs with known labels. |
+| MVTec image-level AUROC | The score ranks defects versus good photos in the named, held-out category. |
+| Peak patch overlap | The most anomalous grid cell touches the annotated region. The observation report defines and measures this coarse check. |
+| Pixel-level evaluation | A metric on raw anomaly maps and annotation masks can quantify localization at pixel granularity. |
+
+The observation run found 1.000 image-level AUROC and peak patch overlap
+on all 63 defect photos. Production threshold selection requires a
+separate validation step. [Full results and methodology](../observation.md#results)
 
 ## 6. Part 4 — ONNX export and the parity check
 
-**ONNX** is an open, runtime-independent format for neural network
-graphs. Export once, run anywhere (C++, embedded, another framework)
-without torch installed. An "opset" is the version of the operator
-vocabulary (Conv, Concat, AdaptiveAveragePool...) the file uses.
+**ONNX** is a format for portable computation graphs. A compatible
+runtime can execute the exported graph. The opset sets the version of
+the graph's operations, such as convolutions and concatenation.
 
-**What we export: only the extractor.** The wrapper
-`_FusedFeatures` maps a normalized NCHW tensor → (N, 448, 8, 8). Scoring
-stays in Python: the statistics are a few lines of numpy that are easier
-to read, debug and modify than a serialized graph. Preprocessing
-(resize, ImageNet normalization) also stays in Python — the graph
-consumes already-normalized input.
-
-**The parity check is the real deliverable.** Export can silently
-transpose, rescale, or mis-handle an operator; downstream every score
-would be quietly wrong. `parity_check` runs the same image through torch
-and through onnxruntime and asserts max |feature difference| ≤ 1e-4.
-It's a pytest (`test_onnx_parity`), not a one-off script, because this
-is exactly the thing that breaks silently. Measured on this machine:
-parity passes, max diff ≈ 1e-5.
+This export contains the ResNet feature extractor. It accepts a normalized
+`1 × 3 × 256 × 256` tensor and returns `1 × 448 × 8 × 8`. Image preparation
+and statistical scoring stay in Python. ONNX Runtime feeds the same input
+through the exported graph as PyTorch. The parity check passes when the
+largest absolute difference between their features is at most `1e-4`.
+The real bottle image produced a difference of `3.70e-6` in Docker.
+[Exporter implementation](../src/onnx_export.py) · [Verification evidence](../observation.md#verification-checks)
 
 ## 7. The runbook (commands + what you should see)
 
-All measured on this machine (macOS arm64, Python 3.13, torch 2.15) on
-23 Nov 2026. Run from the project root, venv activated.
+Run from the project root with the virtual environment activated. The
+synthetic demo output below was recorded on macOS arm64 with Python 3.13.
+See the [manual](../Manual.md) for setup and the verified bottle run.
 
 ### 7.1 Tests
 
 ```bash
 python -m pytest -q
-#   before torch:   5 passed, 4 skipped
-#   after torch:    9 passed
+#   base dependencies:           6 passed, 4 skipped
+#   ResNet and ONNX installed:  10 passed
 ```
 
 The 4 ResNet tests cover the things that could silently break: grid
 shape (1, 8, 8, 448), features actually responding to a defect,
 save/load roundtrip through npz, and ONNX parity at atol 1e-4.
+The base suite includes a CLI test that checks fit, evaluate, score, and
+heatmap export when different defect folders reuse a filename.
 
 ### 7.2 Synthetic demo (no torch, no downloads)
 
@@ -434,12 +444,21 @@ PYTHONPATH=. python -m src.cli evaluate --model models/bottle.npz --mvtec data/m
 Measured on a synthetic category in the same layout (16 train, 13 test):
 `fit` reports grid [8, 8], 448 features; `evaluate` printed
 `image_level_auroc: 1.0` with `n_test: 13, n_defective: 9`; the model
-file was 98 MB. On real bottle data expect: 209 train images, 83 test
-images (20 good + 63 defective across 4 defect types), AUROC somewhere
-in the 90s-ish per the paper — **your** number is the one to quote, with
-the counts.
+file was about 98 MiB. The verified bottle run fit 209 good images and
+reached 1.000 image-level AUROC on 83 held-out images (20 good and 63
+defective across 3 defect types). Quote your measured AUROC with the test counts.
 
-### 7.4 What's still yours to do
+### 7.4 Docker image and container
+
+The **image** is the built package containing Linux, Python, the
+application, dependencies, and cached ResNet weights. The **container** is
+a running or completed instance of that image. The default command runs
+the synthetic demo and exits. For real data, a read-only bind mount gives
+the container access to the dataset. Writable mounts persist the model and
+outputs in the project folder. The test suite and bottle dataset both ran
+with container networking disabled. [Docker commands](../Manual.md#run-with-docker)
+
+### 7.5 What's still yours to do
 
 1. Register at the MVTec AD page and download **one category** (bottle).
    License CC BY-NC-SA 4.0: personal learning OK, commercial use not.
@@ -457,10 +476,12 @@ the counts.
 | `src/dataset.py` | Data plumbing | `list_images`/`load_image` (resize to 256, [0,1] floats), MVTec layout readers `mvtec_train_paths`/`mvtec_test_set` |
 | `src/synthetic.py` | Where fixture images come from | stripe texture + blob/scratch/missing-stripe defects, deterministic via `np.random.default_rng` |
 | `src/onnx_export.py` | §6 | `export_extractor` (TorchScript exporter with dynamo fallback), `parity_check` (torch vs onnxruntime) |
-| `src/cli.py` | Everything wired together | `fit` / `score` / `evaluate`, one JSON line each |
+| `src/cli.py` | Everything wired together | `fit` and `evaluate` print one JSON summary. `score` prints one JSON line per image. |
 | `scripts/demo_synthetic.py` | The pipeline in miniature | fit → score → AUROC → heatmap PNGs |
 | `tests/test_fixtures.py` | Behavior without torch | shapes, separation (AUROC 1.0), save/load, AUROC unit checks |
+| `tests/test_cli.py` | End-to-end CLI behavior | Normal-only fit, labeled evaluation, single-image scoring, and distinct heatmaps for repeated filenames |
 | `tests/test_resnet.py` | The silent-failure guards | grid shape, defect response, roundtrip, ONNX parity |
+| `Dockerfile` | Reproducible CPU execution | Python base image, CPU wheels, cached weights, and default demo command |
 
 Design details worth noticing while reading:
 
@@ -469,28 +490,29 @@ Design details worth noticing while reading:
 - CLI output is one JSON object per line — greppable, loggable.
 - Error messages tell you the *fix*, not just the failure ("use the same
   --size as during fit").
-- The model refuses to score with a mismatched extractor or grid instead
-  of producing garbage silently.
+- The model checks the feature count and grid shape. Consistent
+  preprocessing, input resolution, and extractor settings remain the
+  caller's responsibility.
 
 ## 9. Failure modes (read before debugging)
 
-1. **Mixed image sizes** between fit and score → "feature grid ... !=
-   fitted grid". Fix: same `--size`. All sizes are 256 by default.
-2. **Fitting on defective images** → AUROC ≈ 0.5 on a real category. The
-   model learned your defects as normal. Fix: fit on `train/good` only.
+1. **Different scoring settings**. Fit and score with the same
+   `--extractor` and `--size`. Both extractors can still emit an 8 × 8 grid
+   when the input size changes, so a shape check alone cannot catch that mismatch.
+2. **Defective images mixed into the fit**. The learned normal distribution
+   can include those defects. Fit using confirmed good photos.
 3. **Rank-deficient covariance** → without jitter, inversion explodes.
    Already handled (jitter=0.01); understand it, don't remove it (§4.4).
 4. **One noisy patch dominating the image score** → try top-k mean
    (exercise 1).
 5. **SSL CERTIFICATE_VERIFY_FAILED** downloading ResNet weights
    (python.org Python on macOS) → run `Install Certificates.command`, or
-   curl the .pth into `~/.cache/torch/hub/checkpoints/` (README has the
-   exact command).
+   use the Docker image, which includes the weights.
 6. **ONNX export errors on torch ≥ 2.9** → the classic exporter needs
    `pip install onnx`; the fallback needs `onnxscript`. The code tries
    both and tells you.
-7. **Expecting the synthetic AUROC to predict real performance** → it
-   can't (§5.4). Only the MVTec run counts.
+7. **Using fixture results to assess performance**. Use held-out photos
+   from the product category for a performance estimate.
 
 ## 10. Glossary (one line each; links in REFERENCES.md)
 
@@ -507,10 +529,10 @@ risk · einsum · outer product · broadcasting · MVTec AD · CC BY-NC-SA.
 
 ## 11. Exercises (in rough learning order)
 
-1. **Trace one number.** Run the demo; take one defective image's score
-   and manually recompute its max-patch Mahalanobis distance in a REPL:
-   extract features, slice dims, apply mean/precision from the loaded
-   model. When you can do this, you own the method.
+1. **Trace one number.** Load a fitted model, extract features from one
+   photo, apply the stored feature indices if present, and use its patch
+   means and precision matrices to compute distances. Smooth the complete
+   map and take its maximum to reproduce the CLI image score.
 2. **Top-k mean image score** in `score_image`. Re-run `evaluate`.
    Better or worse?
 3. **`--n-dims 128` vs full 448**: compare AUROC, model file size, fit
@@ -523,3 +545,25 @@ risk · einsum · outer product · broadcasting · MVTec AD · CC BY-NC-SA.
    category.
 7. **Explain it**: give someone the 60-second pitch (§0), then draw the
    pipeline diagram from memory. If a box is fuzzy, reread that section.
+
+## 12. Explain the project to someone else
+
+**Trace a real result.** Follow `broken_small/000.png` from `cmd_score`
+through `load_image`, `TorchBackboneExtractor.extract`, and
+`PaDiM.score_image`. The full 8 × 8 map is smoothed before its maximum of
+`10.0059` is read out. The maximum is at zero-based `(4, 2)`, which
+corresponds to resized rows `128–159` and columns `64–95`. The overlay
+shows that patch near the chip on the bottle rim. [Photo, overlay, and annotation](../observation.md#localization-screenshots)
+
+| If someone asks | A short answer you can give |
+|---|---|
+| What exactly did you train? | I fit 64 regularized Gaussian distributions to features from 209 normal photos. The ResNet weights stayed fixed. |
+| Why keep a Gaussian at each location? | Visual appearance changes across an object. The rim and center of a bottle have different normal textures. |
+| Why use Mahalanobis distance? | It accounts for both the expected variation of each feature and how features vary together. |
+| What proved the pipeline works? | Ten automated checks passed, then a separate Docker run ranked 63 defective and 20 good real photos with 1.000 image-level AUROC. The peak patch touched the mask for all 63 defects. |
+| What would you validate before deploying? | Capture representative photos from the real line, choose a threshold on separate validation data, and measure false rejects, missed defects, and the required localization accuracy. |
+| What part is portable through ONNX? | The feature extractor. To reproduce scores elsewhere, keep the same preprocessing, saved PaDiM statistics, distance calculation, and smoothing. |
+
+For a short walkthrough, show the architecture first. Then use the single
+bottle example to explain the score and overlay, and finish with the
+held-out counts and what they establish. [Architecture](../README.md#system-architecture) · [Benchmark evidence](../observation.md#results)
