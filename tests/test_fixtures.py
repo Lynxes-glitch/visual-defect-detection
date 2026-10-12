@@ -1,6 +1,6 @@
 """The 5 fixture tests: need only numpy + pillow, run anywhere.
 
-    python -m pytest -q            # 5 passed, 4 skipped (no torch yet)
+    python -m pytest -q tests/test_fixtures.py  # 5 passed
 """
 import numpy as np
 import pytest

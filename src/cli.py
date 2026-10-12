@@ -4,10 +4,9 @@
     PYTHONPATH=. python -m src.cli score    --model models/bottle.npz --images some_photo.png --heatmap-dir outputs/
     PYTHONPATH=. python -m src.cli evaluate --model models/bottle.npz --mvtec data/mvtec/bottle
 
-Every command prints one JSON line, so output is easy to grep, log or
-paste into a report. Default extractor is the real ResNet-18; on machines
-without torch use --extractor patch-stats (identical PaDiM code, simpler
-features).
+Fit and evaluate print one JSON summary. Score prints one JSON line per image.
+The default extractor is ResNet-18. On machines without torch, use
+--extractor patch-stats to run PaDiM with simpler features.
 """
 from __future__ import annotations
 
@@ -74,14 +73,14 @@ def cmd_evaluate(args):
     paths, labels, types = mvtec_test_set(args.mvtec)
     scores = []
     heatmap_dir = Path(args.heatmap_dir) if args.heatmap_dir else None
-    if heatmap_dir:
-        heatmap_dir.mkdir(parents=True, exist_ok=True)
-    for i, p in enumerate(paths):
+    for p, label, defect_type in zip(paths, labels, types):
         img = load_image(p, args.size)
         score_map, image_score = model.score_image(img)
         scores.append(image_score)
-        if heatmap_dir and labels[i] == 1:
-            _save_heatmap(img, score_map, heatmap_dir / f"{p.stem}_heatmap.png")
+        if heatmap_dir and label == 1:
+            defect_dir = heatmap_dir / defect_type
+            defect_dir.mkdir(parents=True, exist_ok=True)
+            _save_heatmap(img, score_map, defect_dir / f"{p.name}_heatmap.png")
     scores = np.asarray(scores)
     counts = {}
     for t in types:
@@ -138,7 +137,7 @@ def build_parser():
     ev.add_argument("--mvtec", required=True, help="MVTec category root "
                     "(folder that contains train/ and test/)")
     ev.add_argument("--heatmap-dir", default=None,
-                    help="save heatmaps for defective test images here")
+                    help="save defective-image heatmaps in one subfolder per defect type")
     ev.set_defaults(func=cmd_evaluate)
     return p
 
